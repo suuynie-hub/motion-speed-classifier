@@ -1,0 +1,4 @@
+numpy==1.26.4
+torch==2.14.0
+opencv-contrib-python==4.11.0.86
+imageio-ffmpeg==0.6.0
