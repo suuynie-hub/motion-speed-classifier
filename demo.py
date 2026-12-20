@@ -3,10 +3,14 @@ import cv2,numpy as np,csv,subprocess
 from pathlib import Path
 test=next(r for r in csv.DictReader(open('labels.csv')) if r['split']=='test')
 pred=list(csv.DictReader(open('test_predictions.csv')))
-cap=cv2.VideoCapture('../focus/'+test['id']+'.mp4')
-assert cap.isOpened(),'Provide the M COUNTDOWN test file in ../focus/'
+source=Path('../focus')/(test['id']+'.mp4')
+cap=cv2.VideoCapture(str(source)) if source.exists() else None
+if cap is not None and not cap.isOpened():
+    raise ValueError('Cannot decode the supplied test video')
+fps=cap.get(5) if cap is not None else 30
+target='../FOCUS.mp4' if cap is not None else '../FOCUS_keypoints.mp4'
 names={'reach':'Arm raise','waist':'Hip sway','low':'Low pose'}
-proc=subprocess.Popen([__import__('imageio_ffmpeg').get_ffmpeg_exe(),'-loglevel','error','-y','-f','rawvideo','-pix_fmt','bgr24','-s','1920x1080','-r','30','-i','-','-c:v','libx264','-crf','19','-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart','../FOCUS.mp4'],stdin=subprocess.PIPE)
+proc=subprocess.Popen([__import__('imageio_ffmpeg').get_ffmpeg_exe(),'-loglevel','error','-y','-f','rawvideo','-pix_fmt','bgr24','-s','1920x1080','-r','30','-i','-','-c:v','libx264','-crf','19','-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart',target],stdin=subprocess.PIPE)
 # All projections share an orthographic camera and a hip-height reference plane.
 edges=[(0,1),(1,2),(2,3),(3,7),(0,4),(4,5),(5,6),(6,8),(9,10),(11,12),(11,13),(13,15),(12,14),(14,16),(11,23),(12,24),(23,24),(23,25),(24,26),(25,27),(26,28),(27,29),(29,31),(27,31),(28,30),(30,32),(28,32),(15,17),(15,19),(17,19),(15,21),(16,18),(16,20),(18,20),(16,22)]
 selected=[11,12,13,14,15,16,23,24,25,26,27,28]
@@ -44,8 +48,12 @@ for key in names:
     for idx,t in enumerate(map(float,test[key].split())):
         tag=f'Juun_{key}_{idx}'
         pp=[p for p in pred if p['source']==tag]
-        cap.set(1,round((t-1)*cap.get(5)))
-        frames=[cap.read()[1] for _ in range(60)]
+        assert len(pp)==7 and [int(p['start']) for p in pp]==list(range(0,31,5))
+        frames=[None]*60
+        if cap is not None:
+            cap.set(1,round((t-1)*fps))
+            frames=[cap.read()[1] for _ in range(60)]
+            assert all(b is not None for b in frames)
         with np.load("cache/"+tag+".npz") as z: tracks=[z[k] for k in ("base","clean","arm")]
         for repeat in [1,5]:
             for i,b in enumerate(frames):
@@ -55,10 +63,20 @@ for key in names:
                 ok=guess==key
                 col=(184,230,90) if ok else (115,121,255)
                 out=template.copy()
-                out[109:849,12:428]=cv2.resize(b,(416,740),interpolation=cv2.INTER_AREA)
+                if b is not None:
+                    out[109:849,12:428]=cv2.resize(b,(416,740),interpolation=cv2.INTER_AREA)
+                else:
+                    text(25,270,"Keypoints only",1,ink,2)
+                    text(25,355,"Reference",.74,gray)
+                    text(25,408,names[key],1.1,ink,2)
+                    text(25,530,"7 prediction windows",.83,ink,2)
+                    for q,r in enumerate(pp):
+                        color=(89,135,36) if r['prediction']==key else red
+                        cv2.rectangle(out,(25+54*q,565),(73+54*q,611),color,-1)
+                        if q==j:cv2.rectangle(out,(25+54*q,620),(73+54*q,627),ink,-1)
                 for k,color in enumerate([gray,blue,red]):
                     skeleton(442+490*k,tracks[k][i],color)
-                text(21,875,("%.2f s    "%(t-1+i/cap.get(5)))+("1x" if repeat==1 else "0.2x replay"),.65,gray)
+                text(21,875,("%.2f s    "%(t-1+i/fps))+("1x" if repeat==1 else "0.2x replay"),.65,gray)
                 text(465,863,"Grid at hip height",.65,gray)
                 text(955,863,"Frame %02d / 60"%(i+1),.65,gray)
                 text(1444,863,"Window %.2f - %.2f s"%(t-1+j/6,t+j/6),.65,gray)
@@ -66,7 +84,7 @@ for key in names:
                 text(462,1020,names[guess],1.52,col,3)
                 text(953,1020,"%.1f%%"%(100*float(p["confidence"])),1.52,col,3)
                 text(1443,1020,"MATCH" if ok else "ERROR",1.52,col,3)
-                if i==30 and repeat==1:cv2.imwrite('../'+tag+'.jpg',out)
+                if cap is not None and i==30 and repeat==1:cv2.imwrite('../'+tag+'.jpg',out)
                 for _ in range(repeat):proc.stdin.write(out.tobytes())
 proc.stdin.close()
 assert proc.wait()==0
